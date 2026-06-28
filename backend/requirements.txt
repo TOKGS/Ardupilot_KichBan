@@ -1,0 +1,20 @@
+# DRONEEXE Backend Dependencies
+
+# Drone Communication
+pymavlink>=2.4.41          # MAVLink protocol for ArduPilot/PX4
+djitellopy>=2.5.0          # DJI Tello SDK
+pyserial>=3.5              # Serial/COM port communication
+
+# API Server
+fastapi>=0.111.0           # REST + WebSocket API
+uvicorn[standard]>=0.30.0  # ASGI server
+websockets>=12.0           # WebSocket support
+pydantic>=2.7.0            # Data validation & models
+
+# Video Streaming
+opencv-python>=4.10.0      # Video capture & processing
+numpy>=1.26.0              # Array operations (OpenCV dependency)
+
+# Utilities
+loguru>=0.7.2              # Better logging
+python-dotenv>=1.0.0       # Environment variables
