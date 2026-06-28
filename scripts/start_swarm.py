@@ -25,14 +25,20 @@ print("Bấm Ctrl+C để tắt toàn bộ drones.\n")
 try:
     for i in range(1, num_drones + 1):
         port = 5760 + i*10
-        print(f"[*] Đang khởi động Drone {i+1} (SYSID {i+1}, Port {port})...")
+        # Mặc dù dùng Instance i (1,2,3,4) nhưng SYSID sẽ ép về 1,2,3,4 để dễ theo dõi
+        print(f"[*] Đang khởi động Drone {i} (SYSID {i}, Port {port})...")
+        # Khởi tạo mỗi drone cách nhau 10m về phía đông để không bị đụng nhau khi RTL
+        home_lon = 149.1652374 + (i * 0.0001)
+        home_str = f"-35.3632621,{home_lon},584,353"
+
         cmd = [
             str(arducopter_exe),
             "-I", str(i),
-            "--sysid", str(i+1),
+            "--sysid", str(i),
             "--model", "+",
             "--speedup", "1",
-            "--defaults", str(default_params)
+            "--defaults", str(default_params),
+            "--home", home_str
         ]
         
         # Chạy ẩn ArduCopter.exe (không hiện cửa sổ cmd gây rối mắt)

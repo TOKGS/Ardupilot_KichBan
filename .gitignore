@@ -5,3 +5,8 @@ __pycache__/
 test_results/
 missions/
 *.msi
+
+# PlatformIO
+.pio/
+.pioenvs/
+.piolibdeps/

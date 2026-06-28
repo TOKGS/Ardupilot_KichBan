@@ -1,6 +1,7 @@
 """
-DRONEEXE Backend - MAVLink Handler
-Handles communication with ArduPilot/PX4 drones via MAVLink protocol.
+DRONEEXE Core - MAVLink Handler
+Giao tiếp với ArduPilot/PX4 drone qua giao thức MAVLink.
+Sử dụng thư viện pymavlink.
 """
 
 import asyncio
@@ -43,8 +44,7 @@ class MAVLinkHandler(BaseDroneHandler):
         super().__init__(drone_type)
         self._mavconn = None
         self._telemetry_task: Optional[asyncio.Task] = None
-        self._video_task: Optional[asyncio.Task] = None
-        self._latest_frame: Optional[bytes] = None
+        self._last_command_acks = {}
 
     # --- Connection ---
 
@@ -73,7 +73,6 @@ class MAVLinkHandler(BaseDroneHandler):
             elif proto == "serial":
                 baud = int(parts[2]) if len(parts) > 2 else 57600
                 mav_str = parts[1]
-                # pymavlink uses the serial port directly
                 self._mavconn = mavutil.mavlink_connection(mav_str, baud=baud)
             else:
                 raise ValueError(f"Unsupported protocol: {proto}")
@@ -109,6 +108,9 @@ class MAVLinkHandler(BaseDroneHandler):
             # Request data streams
             self._request_data_streams()
 
+            # Start telemetry loop automatically
+            await self.start_telemetry(rate_hz=5)
+
             return True
 
         except Exception as e:
@@ -135,7 +137,6 @@ class MAVLinkHandler(BaseDroneHandler):
             return
         from pymavlink import mavutil
 
-        # Request all data streams at 10Hz
         self._mavconn.mav.request_data_stream_send(
             self._mavconn.target_system,
             self._mavconn.target_component,
@@ -152,16 +153,14 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
+            self._last_command_acks.pop(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, None)
             self._mavconn.mav.command_long_send(
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
-                0,    # confirmation
-                1,    # arm
-                0, 0, 0, 0, 0, 0,
+                0, 1, 0, 0, 0, 0, 0, 0,
             )
 
-            # Wait for ACK
             ack = await self._wait_command_ack(
                 mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM
             )
@@ -182,13 +181,12 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
+            self._last_command_acks.pop(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, None)
             self._mavconn.mav.command_long_send(
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
-                0,
-                0,    # disarm
-                0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
             )
 
             ack = await self._wait_command_ack(
@@ -211,21 +209,28 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
-            # Switch to GUIDED mode first
             await self.set_mode(FlightMode.GUIDED)
 
-            # Arm if not armed
+            # Retry arming up to 3 times to allow EKF to initialize
+            for attempt in range(3):
+                if not self._telemetry.armed:
+                    if await self.arm():
+                        break
+                    logger.warning(f"Arm attempt {attempt+1} failed. Retrying...")
+                    await asyncio.sleep(2)
+            
             if not self._telemetry.armed:
-                if not await self.arm():
-                    return False
+                logger.error("Failed to arm drone after 3 attempts.")
+                return False
 
+            await asyncio.sleep(1) # Chờ động cơ quay và chuyển trạng thái
+
+            self._last_command_acks.pop(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF, None)
             self._mavconn.mav.command_long_send(
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-                0,
-                0, 0, 0, 0, 0, 0,
-                altitude,
+                0, 0, 0, 0, 0, 0, 0, altitude,
             )
 
             ack = await self._wait_command_ack(mavutil.mavlink.MAV_CMD_NAV_TAKEOFF)
@@ -253,21 +258,20 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
-            # Ensure GUIDED mode
             await self.set_mode(FlightMode.GUIDED)
 
             self._mavconn.mav.set_position_target_global_int_send(
-                0,  # time_boot_ms
+                0,
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-                0b0000111111111000,  # type_mask (only positions)
+                0b0000111111111000,
                 int(lat * 1e7),
                 int(lon * 1e7),
                 alt,
-                0, 0, 0,    # velocity
-                0, 0, 0,    # acceleration
-                0, 0,        # yaw, yaw_rate
+                0, 0, 0,
+                0, 0, 0,
+                0, 0,
             )
             logger.info(f"Going to ({lat:.6f}, {lon:.6f}) at {alt}m")
             return True
@@ -282,7 +286,6 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
-            # Convert body-frame offsets to NED using current heading
             heading_rad = math.radians(self._telemetry.yaw)
             north = forward * math.cos(heading_rad) - right * math.sin(heading_rad)
             east = forward * math.sin(heading_rad) + right * math.cos(heading_rad)
@@ -315,7 +318,7 @@ class MAVLinkHandler(BaseDroneHandler):
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED,
-                0b0000111111000111,  # type_mask (only velocity)
+                0b0000111111000111,
                 0, 0, 0,
                 vx, vy, vz,
                 0, 0, 0,
@@ -346,18 +349,11 @@ class MAVLinkHandler(BaseDroneHandler):
                 mode_id,
             )
 
-            # Wait for mode change confirmation
-            loop = asyncio.get_event_loop()
-            for _ in range(10):
-                msg = await loop.run_in_executor(
-                    None,
-                    lambda: self._mavconn.recv_match(type="HEARTBEAT", blocking=True, timeout=1),
-                )
-                if msg and msg.custom_mode == mode_id:
-                    self._telemetry.flight_mode = mode.value
-                    self._notify_telemetry()
+            for _ in range(20):
+                if self._telemetry.flight_mode == mode.value:
                     logger.info(f"Mode set to {mode.value}")
                     return True
+                await asyncio.sleep(0.1)
 
             logger.warning(f"Mode change to {mode.value} not confirmed")
             return False
@@ -385,8 +381,7 @@ class MAVLinkHandler(BaseDroneHandler):
 
     async def start_telemetry(self, rate_hz: int = 10) -> bool:
         if self._telemetry_task and not self._telemetry_task.done():
-            return True  # Already running
-
+            return True
         self._telemetry_task = asyncio.create_task(self._telemetry_loop(rate_hz))
         logger.info(f"Telemetry started at {rate_hz}Hz")
         return True
@@ -409,59 +404,63 @@ class MAVLinkHandler(BaseDroneHandler):
 
         while True:
             try:
-                msg = await loop.run_in_executor(
-                    None,
-                    lambda: self._mavconn.recv_match(blocking=True, timeout=0.1),
-                )
+                # Process all available messages
+                while True:
+                    msg = await loop.run_in_executor(
+                        None,
+                        lambda: self._mavconn.recv_match(blocking=False),
+                    )
 
-                if msg is None:
-                    await asyncio.sleep(0.01)
-                    continue
+                    if msg is None:
+                        break  # No more messages, sleep and wait for next tick
 
-                msg_type = msg.get_type()
-                self._telemetry.timestamp = time.time()
+                    msg_type = msg.get_type()
+                    self._telemetry.timestamp = time.time()
 
-                if msg_type == "GLOBAL_POSITION_INT":
-                    self._telemetry.latitude = msg.lat / 1e7
-                    self._telemetry.longitude = msg.lon / 1e7
-                    self._telemetry.altitude = msg.relative_alt / 1000.0
-                    self._telemetry.altitude_msl = msg.alt / 1000.0
-                    self._telemetry.vx = msg.vx / 100.0
-                    self._telemetry.vy = msg.vy / 100.0
-                    self._telemetry.vz = msg.vz / 100.0
+                    if msg_type == "GLOBAL_POSITION_INT":
+                        self._telemetry.latitude = msg.lat / 1e7
+                        self._telemetry.longitude = msg.lon / 1e7
+                        self._telemetry.altitude = msg.relative_alt / 1000.0
+                        self._telemetry.altitude_msl = msg.alt / 1000.0
+                        self._telemetry.vx = msg.vx / 100.0
+                        self._telemetry.vy = msg.vy / 100.0
+                        self._telemetry.vz = msg.vz / 100.0
 
-                elif msg_type == "ATTITUDE":
-                    self._telemetry.roll = math.degrees(msg.roll)
-                    self._telemetry.pitch = math.degrees(msg.pitch)
-                    self._telemetry.yaw = math.degrees(msg.yaw)
+                    elif msg_type == "ATTITUDE":
+                        self._telemetry.roll = math.degrees(msg.roll)
+                        self._telemetry.pitch = math.degrees(msg.pitch)
+                        self._telemetry.yaw = math.degrees(msg.yaw)
 
-                elif msg_type == "VFR_HUD":
-                    self._telemetry.ground_speed = msg.groundspeed
-                    self._telemetry.air_speed = msg.airspeed
-                    self._telemetry.altitude = msg.alt
+                    elif msg_type == "VFR_HUD":
+                        self._telemetry.ground_speed = msg.groundspeed
+                        self._telemetry.air_speed = msg.airspeed
+                        self._telemetry.altitude = msg.alt
 
-                elif msg_type == "SYS_STATUS":
-                    self._telemetry.battery_voltage = msg.voltage_battery / 1000.0
-                    self._telemetry.battery_current = msg.current_battery / 100.0
-                    self._telemetry.battery_percent = msg.battery_remaining
+                    elif msg_type == "SYS_STATUS":
+                        self._telemetry.battery_voltage = msg.voltage_battery / 1000.0
+                        self._telemetry.battery_current = msg.current_battery / 100.0
+                        self._telemetry.battery_percent = msg.battery_remaining
 
-                elif msg_type == "GPS_RAW_INT":
-                    self._telemetry.gps_fix = msg.fix_type
-                    self._telemetry.gps_satellites = msg.satellites_visible
+                    elif msg_type == "GPS_RAW_INT":
+                        self._telemetry.gps_fix = msg.fix_type
+                        self._telemetry.gps_satellites = msg.satellites_visible
 
-                elif msg_type == "HEARTBEAT":
-                    from pymavlink import mavutil
-                    self._telemetry.armed = (
-                        msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
-                    ) != 0
-                    mode = _ARDUPILOT_MODE_NAMES.get(msg.custom_mode)
-                    if mode:
-                        self._telemetry.flight_mode = mode.value
+                    elif msg_type == "HEARTBEAT":
+                        from pymavlink import mavutil
+                        self._telemetry.armed = (
+                            msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                        ) != 0
+                        mode = _ARDUPILOT_MODE_NAMES.get(msg.custom_mode)
+                        if mode:
+                            self._telemetry.flight_mode = mode.value
 
-                    if self._telemetry.armed:
-                        self._telemetry.connection_state = ConnectionState.ARMED
-                    else:
-                        self._telemetry.connection_state = ConnectionState.CONNECTED
+                        if self._telemetry.armed:
+                            self._telemetry.connection_state = ConnectionState.ARMED
+                        else:
+                            self._telemetry.connection_state = ConnectionState.CONNECTED
+                            
+                    elif msg_type == "COMMAND_ACK":
+                        self._last_command_acks[msg.command] = msg.result
 
                 self._notify_telemetry()
                 await asyncio.sleep(interval)
@@ -472,140 +471,6 @@ class MAVLinkHandler(BaseDroneHandler):
                 logger.error(f"Telemetry loop error: {e}")
                 await asyncio.sleep(0.5)
 
-    # --- Video ---
-
-    async def start_video_stream(self) -> bool:
-        # MAVLink video is typically via separate RTSP/UDP stream
-        # This is a placeholder — actual implementation depends on camera setup
-        logger.warning("MAVLink video stream not implemented yet (depends on camera setup)")
-        return False
-
-    async def stop_video_stream(self) -> bool:
-        return True
-
-    async def get_video_frame(self) -> Optional[bytes]:
-        return self._latest_frame
-
-    # --- Mission ---
-
-    async def upload_mission(self, waypoints: list[dict]) -> bool:
-        if not self._mavconn:
-            return False
-        try:
-            from pymavlink import mavutil, mavwp
-
-            wp_loader = mavwp.MAVWPLoader()
-
-            # Add home position (first waypoint)
-            wp_loader.add(
-                mavutil.mavlink.MAVLink_mission_item_message(
-                    self._mavconn.target_system,
-                    self._mavconn.target_component,
-                    0,  # seq
-                    mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-                    mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-                    0, 0,  # current, autocontinue
-                    0, 0, 0, 0,  # params
-                    self._telemetry.latitude,
-                    self._telemetry.longitude,
-                    0,
-                )
-            )
-
-            # Add waypoints
-            for i, wp in enumerate(waypoints, 1):
-                wp_loader.add(
-                    mavutil.mavlink.MAVLink_mission_item_message(
-                        self._mavconn.target_system,
-                        self._mavconn.target_component,
-                        i,  # seq
-                        mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT,
-                        mavutil.mavlink.MAV_CMD_NAV_WAYPOINT,
-                        0, 1,  # current=0, autocontinue=1
-                        0,     # hold time
-                        wp.get("acceptance_radius", 2.0),
-                        0, 0,
-                        wp["lat"],
-                        wp["lon"],
-                        wp.get("alt", 10.0),
-                    )
-                )
-
-            # Send mission count
-            self._mavconn.waypoint_count_send(wp_loader.count())
-
-            loop = asyncio.get_event_loop()
-
-            # Send each waypoint when requested
-            for i in range(wp_loader.count()):
-                msg = await loop.run_in_executor(
-                    None,
-                    lambda: self._mavconn.recv_match(
-                        type=["MISSION_REQUEST", "MISSION_REQUEST_INT"],
-                        blocking=True,
-                        timeout=5,
-                    ),
-                )
-                if msg is None:
-                    logger.error(f"Mission upload timeout at waypoint {i}")
-                    return False
-
-                self._mavconn.mav.send(wp_loader.wp(msg.seq))
-
-            # Wait for mission ACK
-            msg = await loop.run_in_executor(
-                None,
-                lambda: self._mavconn.recv_match(
-                    type="MISSION_ACK", blocking=True, timeout=5
-                ),
-            )
-            if msg and msg.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
-                logger.info(f"Mission uploaded: {len(waypoints)} waypoints")
-                return True
-
-            logger.error(f"Mission upload rejected: {msg}")
-            return False
-
-        except Exception as e:
-            logger.error(f"Mission upload error: {e}")
-            return False
-
-    async def start_mission(self) -> bool:
-        return await self.set_mode(FlightMode.AUTO)
-
-    async def pause_mission(self) -> bool:
-        return await self.set_mode(FlightMode.GUIDED)
-
-    async def resume_mission(self) -> bool:
-        return await self.set_mode(FlightMode.AUTO)
-
-    async def clear_mission(self) -> bool:
-        if not self._mavconn:
-            return False
-        try:
-            from pymavlink import mavutil
-
-            self._mavconn.mav.mission_clear_all_send(
-                self._mavconn.target_system,
-                self._mavconn.target_component,
-            )
-
-            loop = asyncio.get_event_loop()
-            msg = await loop.run_in_executor(
-                None,
-                lambda: self._mavconn.recv_match(
-                    type="MISSION_ACK", blocking=True, timeout=5
-                ),
-            )
-            if msg and msg.type == mavutil.mavlink.MAV_MISSION_ACCEPTED:
-                logger.info("Mission cleared")
-                return True
-            return False
-
-        except Exception as e:
-            logger.error(f"Clear mission error: {e}")
-            return False
-
     # --- Emergency ---
 
     async def emergency_stop(self) -> bool:
@@ -615,14 +480,12 @@ class MAVLinkHandler(BaseDroneHandler):
         try:
             from pymavlink import mavutil
 
+            self._last_command_acks.pop(mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM, None)
             self._mavconn.mav.command_long_send(
                 self._mavconn.target_system,
                 self._mavconn.target_component,
                 mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
-                0,
-                0,      # disarm
-                21196,  # force disarm magic number
-                0, 0, 0, 0, 0,
+                0, 0, 21196, 0, 0, 0, 0, 0,
             )
             logger.warning("EMERGENCY STOP — motors killed!")
             self._telemetry.armed = False
@@ -637,20 +500,23 @@ class MAVLinkHandler(BaseDroneHandler):
 
     async def _wait_command_ack(self, command_id: int, timeout: float = 5.0) -> bool:
         """Wait for a COMMAND_ACK message."""
-        loop = asyncio.get_event_loop()
         try:
             from pymavlink import mavutil
-
-            msg = await loop.run_in_executor(
-                None,
-                lambda: self._mavconn.recv_match(
-                    type="COMMAND_ACK", blocking=True, timeout=timeout
-                ),
-            )
-            if msg and msg.command == command_id:
-                if msg.result == mavutil.mavlink.MAV_RESULT_ACCEPTED:
-                    return True
-                logger.warning(f"Command {command_id} rejected: result={msg.result}")
+            
+            start_time = time.time()
+            while time.time() - start_time < timeout:
+                if command_id in self._last_command_acks:
+                    result = self._last_command_acks.pop(command_id)
+                    if result == mavutil.mavlink.MAV_RESULT_ACCEPTED:
+                        return True
+                    else:
+                        logger.warning(f"Command {command_id} rejected: result={result}")
+                        return False
+                await asyncio.sleep(0.05)
+                
+            logger.warning(f"Timeout waiting for ACK for command {command_id}")
             return False
-        except Exception:
+            
+        except Exception as e:
+            logger.error(f"Wait ACK error: {e}")
             return False

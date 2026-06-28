@@ -92,3 +92,21 @@ Nếu bạn bật Drone lên mà code không kết nối được, rất có th�
 ### Lời khuyên khi người dùng tự chia Port:
 - Đừng dùng Instance 0 (Port 5760) vì nó là "con cưng" mặc định của tab Simulation trong Mission Planner, rất dễ bị kẹt.
 - Hãy cấp cho mỗi drone một số Instance khác biệt hoàn toàn, ví dụ Drone A là 1, Drone B là 2, Drone C là 3. Hệ thống sẽ tự động cách nhau 10 đơn vị (5770, 5780, 5790) không bao giờ bị đụng nhau.
+
+---
+
+## 6. BÀI HỌC XƯƠNG MÁU: KHÔNG ĐƯỢC VIẾT CODE THỪA (Over-Engineering)
+
+### Sai lầm đã mắc:
+- Viết cả một FastAPI Web Server (`main.py`), Connection Manager, Mission Planner JSON, Video Server, DJI Handler... trong khi **10 nhiệm vụ đồ án không hề yêu cầu Web hay GUI**.
+- Vi phạm nguyên tắc **"Simplicity First"** và **"Minimal Impact"**.
+
+### Nguyên nhân gốc:
+- **Không hỏi kỹ yêu cầu trước khi code.** Nhảy vào viết ngay theo kiến trúc "sản phẩm thương mại" thay vì đọc kỹ Task.md để hiểu đồ án chỉ cần nghiên cứu + mô phỏng SITL.
+
+### Quy tắc rút ra (BẮT BUỘC tuân thủ từ nay):
+1. **Đọc kỹ Task.md / yêu cầu TRƯỚC KHI viết dòng code đầu tiên.**
+2. **Hỏi người dùng: "Bạn có cần giao diện Web/App không?"** trước khi tạo Server.
+3. **Chỉ viết code mà Task yêu cầu.** Không tự ý mở rộng phạm vi.
+4. **Với dự án này:** Chỉ cần `mavlink_handler.py` + `base_handler.py` + `scripts/`. Không cần FastAPI, không cần REST API, không cần Video Server.
+

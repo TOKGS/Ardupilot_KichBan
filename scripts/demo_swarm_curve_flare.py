@@ -6,7 +6,7 @@ import math
 # Add backend to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.handlers.mavlink_handler import MAVLinkHandler
+from core.mavlink_handler import MAVLinkHandler
 
 async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     connected = await handler.connect(f"tcp:127.0.0.1:{port}")
@@ -14,6 +14,7 @@ async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     handler._mavconn.param_set_send("ARMING_CHECK", 0)
     handler._mavconn.param_set_send("WPNAV_SPEED", 2000) # Tốc độ 20m/s
     handler._mavconn.param_set_send("WPNAV_ACCEL", 1000) 
+    handler._mavconn.param_set_send("AVOID_ENABLE", 0) # Tắt chống va chạm để hạ cánh không bị treo
     await asyncio.sleep(0.5)
     return True
 
@@ -28,7 +29,9 @@ async def main():
     
     await asyncio.gather(*(setup_drone(handlers[i], ports[i], i+1) for i in range(num_drones)))
     for h in handlers: await h.start_telemetry(rate_hz=5)
-    await asyncio.sleep(2)
+    
+    print("\n⏳ Đang chờ GPS và EKF khởi tạo (10 giây)...")
+    await asyncio.sleep(10)
     
     print("\n🚁 CẤT CÁNH...")
     base_alt = 50.0
@@ -38,7 +41,7 @@ async def main():
     tel1 = handlers[0].telemetry
     start_lat = tel1.latitude
     start_lon = tel1.longitude
-    d = 0.0002
+    d = 0.0006  # Tăng khoảng cách đội hình lên 60m để nhìn rõ hơn
     
     # Hàm tính tọa độ đội hình Diamond
     def get_diamond(center_lat, center_lon):

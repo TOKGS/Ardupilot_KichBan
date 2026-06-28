@@ -5,7 +5,7 @@ import os
 # Add backend to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.handlers.mavlink_handler import MAVLinkHandler
+from core.mavlink_handler import MAVLinkHandler
 
 async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     print(f"[Drone {sysid}] Đang kết nối tới tcp:127.0.0.1:{port}...")
@@ -20,6 +20,7 @@ async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     
     # Khởi đầu với 10 m/s
     handler._mavconn.param_set_send("WPNAV_SPEED", 1000)
+    handler._mavconn.param_set_send("AVOID_ENABLE", 0) # Tắt chống va chạm để hạ cánh không bị treo
     
     await asyncio.sleep(1)
     return True
@@ -42,7 +43,9 @@ async def main():
         
     for h in handlers:
         await h.start_telemetry(rate_hz=5)
-    await asyncio.sleep(2)
+        
+    print("\n⏳ Đang chờ GPS và EKF khởi tạo (10 giây)...")
+    await asyncio.sleep(10)
     
     # 1. CẤT CÁNH
     print("\n🚁 Lệnh Swarm: CẤT CÁNH (Bay ở các tầng khác nhau)")

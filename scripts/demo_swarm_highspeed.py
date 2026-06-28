@@ -6,7 +6,7 @@ import math
 # Add backend to path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.handlers.mavlink_handler import MAVLinkHandler
+from core.mavlink_handler import MAVLinkHandler
 
 async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     """Kết nối và ép giới hạn an toàn để bay tốc độ cao."""
@@ -26,11 +26,15 @@ async def setup_drone(handler: MAVLinkHandler, port: int, sysid: int):
     handler._mavconn.param_set_send("WPNAV_SPEED", 3333)       # Tốc độ ngang: 33.3 m/s
     handler._mavconn.param_set_send("WPNAV_ACCEL", 1500)       # Gia tốc ngang: 15 m/s/s
     
+    handler._mavconn.param_set_send("WPNAV_SPEED", 3000)       
+    handler._mavconn.param_set_send("WPNAV_ACCEL", 2000)      
+    handler._mavconn.param_set_send("AVOID_ENABLE", 0)
+    
     # 3. Mở giới hạn góc nghiêng (Angle Max)
     # Để bay được 120km/h, drone phải chúc đầu xuống đất rất sâu. Mặc định bị khóa ở 30 độ.
     # Ta nâng lên 60 độ (6000 centi-degrees) để cản gió và bẻ lái gắt 45 độ.
     handler._mavconn.param_set_send("ANGLE_MAX", 6000)         
-    handler._mavconn.param_set_send("ATC_SLEW_YAW", 18000)     # Xoay Yaw nhanh hơn
+    handler._mavconn.param_set_send("ATC_SLEW_YAW", 18000)
     
     await asyncio.sleep(1) # Chờ param lưu
     return True
@@ -56,10 +60,10 @@ async def main():
     print("\n🚀 Tất cả drones đã sẵn sàng! Đang đọc Telemetry...")
     for h in handlers:
         await h.start_telemetry(rate_hz=5)
+    print("\n⏳ Đang chờ GPS và EKF khởi tạo (10 giây)...")
+    await asyncio.sleep(10) # Chờ có GPS
     
-    await asyncio.sleep(2) # Chờ có GPS
-    
-    # 2. Cất cánh đồng loạt với các độ cao khác nhau (để tránh đụng nhau trên không)
+    # 2. CẤT CÁNHcánh đồng loạt với các độ cao khác nhau (để tránh đụng nhau trên không)
     # Dù SITL mặc định có thể đi xuyên nhau, nhưng ta bay theo tầng cho giống thật.
     print("\n🚁 Lệnh Swarm: CẤT CÁNH ĐỒNG LOẠT!")
     takeoff_tasks = []

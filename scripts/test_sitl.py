@@ -23,8 +23,8 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.handlers.mavlink_handler import MAVLinkHandler
-from backend.handlers.base_handler import FlightMode, DroneType, ConnectionState
+from core.mavlink_handler import MAVLinkHandler
+from core.base_handler import FlightMode, DroneType, ConnectionState
 
 
 # Test results
